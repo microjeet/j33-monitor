@@ -1,0 +1,81 @@
+name: Monitor J33
+
+# Testa o endereço de saúde do app a cada 5 minutos, de fora da VPS.
+# Avisa no Telegram UMA vez quando cai e UMA vez quando volta.
+# Quando está fora do ar, esta tarefa termina "vermelha" (o GitHub também avisa por e-mail).
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'Endereço a testar (vazio = o do J33; use um endereço errado para testar o alarme)'
+        required: false
+        default: ''
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: j33-monitor
+  cancel-in-progress: false
+
+env:
+  ALVO: https://biblia.doxapro.com.br/api/j33/health
+
+jobs:
+  checar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Testar o app (3 tentativas antes de dar o alarme)
+        id: teste
+        env:
+          URL_MANUAL: ${{ github.event.inputs.url }}
+        run: |
+          URL="${URL_MANUAL:-$ALVO}"
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+          for i in 1 2 3; do
+            if curl -fsS --max-time 20 "$URL" | grep -q '"ok"'; then
+              echo "ok=true" >> "$GITHUB_OUTPUT"; echo "Respondeu na tentativa $i"; exit 0
+            fi
+            echo "Falhou na tentativa $i"; sleep 20
+          done
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+
+      - name: Ver como estava na checagem anterior
+        id: antes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          P=$(gh api "repos/${{ github.repository }}/actions/workflows/uptime.yml/runs?status=completed&per_page=1" --jq '.workflow_runs[0].conclusion // "none"')
+          echo "anterior=$P" >> "$GITHUB_OUTPUT"; echo "Checagem anterior: $P"
+
+      - name: Avisar no Telegram (só quando o estado muda)
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          OK: ${{ steps.teste.outputs.ok }}
+          ANTES: ${{ steps.antes.outputs.anterior }}
+          URL: ${{ steps.teste.outputs.url }}
+        run: |
+          HORA=$(TZ=America/Sao_Paulo date '+%d/%m %H:%M')
+          MSG=""
+          if [ "$OK" = "false" ] && [ "$ANTES" != "failure" ]; then
+            MSG=$(printf '🔴 J33 FORA DO AR (%s)\nNão respondeu em 3 tentativas: %s\nNa VPS: j33 status  e  j33 logs' "$HORA" "$URL")
+          elif [ "$OK" = "true" ] && [ "$ANTES" = "failure" ]; then
+            MSG=$(printf '🟢 J33 voltou (%s)\nO app está respondendo de novo.' "$HORA")
+          fi
+          if [ -n "$MSG" ]; then
+            curl -fsS --max-time 20 "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
+              --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "text=${MSG}" >/dev/null \
+              && echo "Aviso enviado" || { echo "FALHA ao enviar para o Telegram (confira os Secrets)"; exit 2; }
+          else
+            echo "Sem mudança de estado: nenhum aviso."
+          fi
+
+      - name: Terminar vermelho se o app estiver fora do ar
+        if: steps.teste.outputs.ok == 'false'
+        run: |
+          echo "O app não respondeu."; exit 1
