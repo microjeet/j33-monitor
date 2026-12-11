@@ -67,7 +67,14 @@ jobs:
           elif [ "$OK" = "true" ] && [ "$ANTES" = "failure" ]; then
             MSG=$(printf '🟢 J33 voltou (%s)\nO app está respondendo de novo.' "$HORA")
           fi
+          # limpa espaços/quebras de linha colados por engano e o prefixo "bot", se houver
+          TG_TOKEN=$(printf '%s' "$TG_TOKEN" | tr -d '[:space:]'); TG_TOKEN=${TG_TOKEN#bot}
+          TG_CHAT=$(printf '%s' "$TG_CHAT" | tr -d '[:space:]')
           if [ -n "$MSG" ]; then
+            [ -n "$TG_TOKEN" ] || { echo "ERRO: o Secret TELEGRAM_TOKEN está vazio ou com o nome errado."; exit 2; }
+            [ -n "$TG_CHAT" ] || { echo "ERRO: o Secret TELEGRAM_CHAT_ID está vazio ou com o nome errado."; exit 2; }
+            printf '%s' "$TG_TOKEN" | grep -Eq '^[0-9]+:[A-Za-z0-9_-]+$' || { echo "ERRO: o TELEGRAM_TOKEN não tem o formato esperado (números, dois-pontos, letras). Copie de novo do BotFather."; exit 2; }
+            printf '%s' "$TG_CHAT" | grep -Eq '^-?[0-9]+$' || { echo "ERRO: o TELEGRAM_CHAT_ID deve ser só um número (pode começar com -)."; exit 2; }
             curl -fsS --max-time 20 "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" \
               --data-urlencode "chat_id=${TG_CHAT}" --data-urlencode "text=${MSG}" >/dev/null \
               && echo "Aviso enviado" || { echo "FALHA ao enviar para o Telegram (confira os Secrets)"; exit 2; }
